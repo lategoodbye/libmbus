@@ -186,7 +186,7 @@ mbus_variable_vif vif_table[] = {
 
     /* E110 110n     Time Point */
     { 0x6C, 1.0e0, "-", "Time point (date)" },            /* n = 0        date, data type G */
-    { 0x6D, 1.0e0, "-", "Time point (date & time)" },     /* n = 1 time & date, data type F */
+    { 0x6D, 1.0e0, "-", "Time point (date & time)" },     /* n = 1 time / date, data type F,I,J */
 
     /* E110 1110     Units for H.C.A. dimensionless */
     { 0x6E, 1.0e0,  "Units for H.C.A.", "H.C.A." },
@@ -889,8 +889,23 @@ int mbus_variable_value_decode(mbus_data_record *record, double *value_out_real,
                 break;
 
             case 0x03: /* 3 byte integer (24 bit) */
-                result = mbus_data_int_decode(record->data, 3, &value_out_int);
-                *value_out_real = value_out_int;
+                // E110 1101  Time Point (time)
+                if (vif == 0x6D)
+                {
+                    mbus_tm_decode(&time, record->data, 3);
+                    if ((*value_out_str = (char*) malloc(9)) == NULL)
+                    {
+                        MBUS_ERROR("Unable to allocate memory");
+                        return -1;
+                    }
+                    *value_out_str_size = mbus_tm_time(*value_out_str, 9, &time);
+                    result = 0;
+                }
+                else
+                {
+                    result = mbus_data_int_decode(record->data, 3, &value_out_int);
+                    *value_out_real = value_out_int;
+                }
                 break;
 
             case 0x04: /* 4 byte integer (32 bit) */

@@ -861,16 +861,14 @@ mbus_data_tm_decode(struct tm *t, unsigned char *t_data, size_t t_data_size)
 /// Usable for the following types:
 ///   I = 6 bytes (Date and time)
 ///   F = 4 bytes (Date and time)
-///   G = 2 bytes (Date)
-///
-/// TODO:
 ///   J = 3 bytes (Time)
+///   G = 2 bytes (Date)
 ///
 //------------------------------------------------------------------------------
 int
 mbus_tm_decode(mbus_tm *t, const unsigned char *t_data, size_t t_data_size)
 {
-    int month, year, hundred_year;
+    int second, minute, hour, month, year, hundred_year;
     if (t == NULL)
     {
         return -1;
@@ -900,15 +898,20 @@ mbus_tm_decode(mbus_tm *t, const unsigned char *t_data, size_t t_data_size)
             return -1;
         }
 
-        t->timeinfo.tm_sec   = t_data[0] & 0x3F;
-        t->timeinfo.tm_min   = t_data[1] & 0x3F;
-        t->timeinfo.tm_hour  = t_data[2] & 0x1F;
-        t->timeinfo.tm_mday  = t_data[3] & 0x1F;
+        second = t_data[0] & 0x3F;
+        minute = t_data[1] & 0x3F;
+        hour = t_data[2] & 0x1F;
+        t->timeinfo.tm_mday = t_data[3] & 0x1F;
         month = (t_data[4] & 0x0F);
         year = (((t_data[3] & 0xE0) >> 5) |
                ((t_data[4] & 0xF0) >> 1));
         hundred_year = 1;
         t->timeinfo.tm_isdst = (t_data[0] & 0x40) ? 1 : 0;  // day saving time
+
+        if (month == 0)
+        {
+            return -1;
+        }
     }
     else if (t_data_size == 4)           // Type F = Compound CP32: Date and Time
     {
@@ -917,8 +920,9 @@ mbus_tm_decode(mbus_tm *t, const unsigned char *t_data, size_t t_data_size)
             return -1;
         }
 
-        t->timeinfo.tm_min   = t_data[0] & 0x3F;
-        t->timeinfo.tm_hour  = t_data[1] & 0x1F;
+        second = 0;
+        minute = t_data[0] & 0x3F;
+        hour = t_data[1] & 0x1F;
         t->timeinfo.tm_mday  = t_data[2] & 0x1F;
         month = (t_data[3] & 0x0F);
         year = (((t_data[2] & 0xE0) >> 5) |
@@ -929,10 +933,24 @@ mbus_tm_decode(mbus_tm *t, const unsigned char *t_data, size_t t_data_size)
             hundred_year = 1;
         }
         t->timeinfo.tm_isdst = (t_data[1] & 0x80) ? 1 : 0;  // day saving time
+
+        if (month == 0)
+        {
+            return -1;
+        }
     }
     else if (t_data_size == 3)           // Type J: Compound CP24: Time
     {
-        return -1;
+        if (t_data[0] == 0xFF && t_data[1] == 0xFF && t_data[2] == 0xFF)
+        {
+            return -1;
+        }
+
+        second = t_data[0] & 0x3F;
+        minute = t_data[1] & 0x3F;
+        hour = t_data[2] & 0x1F;
+        month = 0;
+        year = 0;
     }
     else if (t_data_size == 2)           // Type G: Compound CP16: Date
     {
@@ -941,37 +959,67 @@ mbus_tm_decode(mbus_tm *t, const unsigned char *t_data, size_t t_data_size)
             return -1;
         }
 
+        second = 0;
+        minute = 0;
+        hour = 0;
         t->timeinfo.tm_mday = t_data[0] & 0x1F;
         month = (t_data[1] & 0x0F);
         year = (((t_data[0] & 0xE0) >> 5) |
                ((t_data[1] & 0xF0) >> 1));
         hundred_year = 1;
+
+        if (month == 0)
+        {
+            return -1;
+        }
     }
     else
     {
         return -1;
     }
 
-    if (month == 0)
+    if (second == 63)
     {
-        return -1;
-    }
-
-    if (month == 15 && year == 127)
-    {
-        t->timeinfo.tm_mon  = 0;
-        t->timeinfo.tm_year = 0;
-        t->recurring = MBUS_TM_RECURRING_MONTHLY;
-    }
-    else if (year == 127)
-    {
-        t->timeinfo.tm_mon  = month - 1;
-        t->timeinfo.tm_year = 0;
-        t->recurring = MBUS_TM_RECURRING_ANNUALLY;
+        t->recurring |= MBUS_TM_RECURRING_PER_SECOND;
     }
     else
     {
+        t->timeinfo.tm_sec = second;
+    }
+
+    if (minute == 63)
+    {
+        t->recurring |= MBUS_TM_RECURRING_PER_MINUTE;
+    }
+    else
+    {
+        t->timeinfo.tm_min  = minute;
+    }
+
+    if (hour == 31)
+    {
+        t->recurring |= MBUS_TM_RECURRING_HOURLY;
+    }
+    else
+    {
+        t->timeinfo.tm_hour = hour;
+    }
+
+    if (month == 15)
+    {
+        t->recurring |= MBUS_TM_RECURRING_MONTHLY;
+    }
+    else if (month > 0 && month <= 12)
+    {
         t->timeinfo.tm_mon  = month - 1;
+    }
+
+    if (year == 127)
+    {
+        t->recurring |= MBUS_TM_RECURRING_ANNUALLY;
+    }
+    else if (month > 0)
+    {
         t->timeinfo.tm_year = 100 * hundred_year + year;
     }
 
@@ -983,6 +1031,8 @@ mbus_tm_decode(mbus_tm *t, const unsigned char *t_data, size_t t_data_size)
 int
 mbus_tm_date(char *dst, size_t len, mbus_tm *t)
 {
+    char year[5], month[3];
+
     if (t == NULL || dst == NULL || len == 0)
     {
         return -1;
@@ -994,26 +1044,51 @@ mbus_tm_date(char *dst, size_t len, mbus_tm *t)
         return 0;
     }
 
-    switch (t->recurring)
+    snprintf(year, sizeof(year), "%04d", t->timeinfo.tm_year + 1900);
+    snprintf(month, sizeof(month), "%02d", t->timeinfo.tm_mon + 1);
+
+    return snprintf(dst, len, "%.*s-%.*s-%02d",
+                    t->recurring & MBUS_TM_RECURRING_ANNUALLY ? 0 : 4,
+                    year,
+                    t->recurring & MBUS_TM_RECURRING_MONTHLY ? 0 : 2,
+                    month,
+                    t->timeinfo.tm_mday);
+}
+
+int
+mbus_tm_time(char *dst, size_t len, mbus_tm *t)
+{
+    char second[3], minute[3], hour[3];
+
+    if (t == NULL || dst == NULL || len == 0)
     {
-        case MBUS_TM_RECURRING_ANNUALLY:
-            return snprintf(dst, len, "--%02d-%02d",
-                            t->timeinfo.tm_mon + 1,
-                            t->timeinfo.tm_mday);
-        case MBUS_TM_RECURRING_MONTHLY:
-            return snprintf(dst, len, "---%02d",
-                            t->timeinfo.tm_mday);
+        return -1;
     }
 
-    return snprintf(dst, len, "%04d-%02d-%02d",
-                     t->timeinfo.tm_year + 1900,
-                     t->timeinfo.tm_mon + 1,
-                     t->timeinfo.tm_mday);
+    if (t->valid == false)
+    {
+        dst[0] = '\0';
+        return 0;
+    }
+
+    snprintf(second, sizeof(second), "%02d", t->timeinfo.tm_sec);
+    snprintf(minute, sizeof(minute), "%02d", t->timeinfo.tm_min);
+    snprintf(hour, sizeof(hour), "%02d", t->timeinfo.tm_hour);
+
+    return snprintf(dst, len, "%.*s:%.*s:%.*s",
+                    t->recurring & MBUS_TM_RECURRING_HOURLY ? 0 : 2,
+                    hour,
+                    t->recurring & MBUS_TM_RECURRING_PER_MINUTE ? 0 : 2,
+                    minute,
+                    t->recurring & MBUS_TM_RECURRING_PER_SECOND ? 0 : 2,
+                    second);
 }
 
 int
 mbus_tm_datetime(char *dst, size_t len, mbus_tm *t)
 {
+    char second[3], minute[3], hour[3], year[5], month[3];
+
     if (t == NULL || dst == NULL || len == 0)
     {
         return -1;
@@ -1025,30 +1100,24 @@ mbus_tm_datetime(char *dst, size_t len, mbus_tm *t)
         return 0;
     }
 
-    switch (t->recurring)
-    {
-        case MBUS_TM_RECURRING_ANNUALLY:
-            return snprintf(dst, len, "--%02d-%02dT%02d:%02d:%02d",
-                            t->timeinfo.tm_mon + 1,
-                            t->timeinfo.tm_mday,
-                            t->timeinfo.tm_hour,
-                            t->timeinfo.tm_min,
-                            t->timeinfo.tm_sec);
-        case MBUS_TM_RECURRING_MONTHLY:
-            return snprintf(dst, len, "---%02dT%02d:%02d:%02d",
-                            t->timeinfo.tm_mday,
-                            t->timeinfo.tm_hour,
-                            t->timeinfo.tm_min,
-                            t->timeinfo.tm_sec);
-    }
+    snprintf(second, sizeof(second), "%02d", t->timeinfo.tm_sec);
+    snprintf(minute, sizeof(minute), "%02d", t->timeinfo.tm_min);
+    snprintf(hour, sizeof(hour), "%02d", t->timeinfo.tm_hour);
+    snprintf(month, sizeof(month), "%02d", t->timeinfo.tm_mon + 1);
+    snprintf(year, sizeof(year), "%04d", t->timeinfo.tm_year + 1900);
 
-    return snprintf(dst, len, "%04d-%02d-%02dT%02d:%02d:%02d",
-                    t->timeinfo.tm_year + 1900,
-                    t->timeinfo.tm_mon + 1,
+    return snprintf(dst, len, "%.*s-%.*s-%02dT%.*s:%.*s:%.*s",
+                    t->recurring & MBUS_TM_RECURRING_ANNUALLY ? 0 : 4,
+                    year,
+                    t->recurring & MBUS_TM_RECURRING_MONTHLY ? 0 : 2,
+                    month,
                     t->timeinfo.tm_mday,
-                    t->timeinfo.tm_hour,
-                    t->timeinfo.tm_min,
-                    t->timeinfo.tm_sec);
+                    t->recurring & MBUS_TM_RECURRING_HOURLY ? 0 : 2,
+                    hour,
+                    t->recurring & MBUS_TM_RECURRING_PER_MINUTE ? 0 : 2,
+                    minute,
+                    t->recurring & MBUS_TM_RECURRING_PER_SECOND ? 0 : 2,
+                    second);
 }
 
 //------------------------------------------------------------------------------
@@ -2522,9 +2591,9 @@ mbus_vif_unit_lookup(unsigned char vif)
 
         // E110 110n Time Point
         // n = 0        date
-        // n = 1 time & date
+        // n = 1 time / date
         // data type G
-        // data type F
+        // data type F,I,J
         case 0x6C:
         case 0x6C+1:
 
@@ -3400,12 +3469,19 @@ mbus_data_record_decode(mbus_data_record *record)
 
             case 0x03: // 3 byte integer (24 bit)
 
-                mbus_data_int_decode(record->data, 3, &int_val);
-
-                snprintf(buff, sizeof(buff), "%d", int_val);
-
-                if (debug)
-                    printf("%s: DIF 0x%.2x was decoded using 3 byte integer\n", __PRETTY_FUNCTION__, record->drh.dib.dif);
+                // E110 1101  Time Point (time)
+                if (vif == 0x6D)
+                {
+                    mbus_tm_decode(&time, record->data, 3);
+                    mbus_tm_time(buff, sizeof(buff), &time);
+                }
+                else
+                {
+                    mbus_data_int_decode(record->data, 3, &int_val);
+                    snprintf(buff, sizeof(buff), "%d", int_val);
+                    if (debug)
+                        printf("%s: DIF 0x%.2x was decoded using 3 byte integer\n", __PRETTY_FUNCTION__, record->drh.dib.dif);
+                }
 
                 break;
 

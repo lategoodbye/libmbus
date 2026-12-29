@@ -297,8 +297,11 @@ typedef struct _mbus_tm {
 
 } mbus_tm;
 
-#define MBUS_TM_RECURRING_ANNUALLY 1
-#define MBUS_TM_RECURRING_MONTHLY   2
+#define MBUS_TM_RECURRING_ANNUALLY   (1 << 0)
+#define MBUS_TM_RECURRING_MONTHLY    (1 << 1)
+#define MBUS_TM_RECURRING_HOURLY     (1 << 2)
+#define MBUS_TM_RECURRING_PER_MINUTE (1 << 3)
+#define MBUS_TM_RECURRING_PER_SECOND (1 << 4)
 
 //
 // for compatibility with non-gcc compilers:
@@ -652,6 +655,7 @@ float mbus_data_float_decode(unsigned char *float_data);
 MBUS_DEPRECATED(void mbus_data_tm_decode(struct tm *t, unsigned char *t_data, size_t t_data_size));
 int mbus_tm_decode(mbus_tm *t, const unsigned char *t_data, size_t t_data_size);
 int mbus_tm_date(char *dst, size_t len, mbus_tm *t);
+int mbus_tm_time(char *dst, size_t len, mbus_tm *t);
 int mbus_tm_datetime(char *dst, size_t len, mbus_tm *t);
 
 void mbus_data_str_decode(unsigned char *dst, const unsigned char *src, size_t len);
